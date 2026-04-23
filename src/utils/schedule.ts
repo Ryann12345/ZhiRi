@@ -1,8 +1,18 @@
-import { Member, DaySchedule, createDutyTask, DAYS_OF_WEEK, DEFAULT_TASKS, createInitialSchedule } from '../types';
+import { 
+  Member, 
+  DaySchedule, 
+  createDutyTask, 
+  DAYS_OF_WEEK, 
+  TaskTemplate,
+  LeaveRecord,
+  createInitialSchedule 
+} from '../types';
 
 export const generateSchedule = (
   members: Member[],
-  tasks: string[] = DEFAULT_TASKS
+  taskTemplates: TaskTemplate[],
+  leaveRecords: LeaveRecord[] = [],
+  currentWeekStartDate: string = ''
 ): DaySchedule[] => {
   const schedule = createInitialSchedule();
   
@@ -10,21 +20,85 @@ export const generateSchedule = (
     return schedule;
   }
   
-  const memberCount = members.length;
-  const taskCount = tasks.length;
+  if (taskTemplates.length === 0) {
+    return schedule;
+  }
+  
+  const taskCount = taskTemplates.length;
+  
+  const isMemberOnLeave = (memberId: string, dayIndex: number): boolean => {
+    return leaveRecords.some(record => 
+      record.memberId === memberId &&
+      record.weekStartDate === currentWeekStartDate &&
+      dayIndex >= record.startDayOfWeek &&
+      dayIndex <= record.endDayOfWeek
+    );
+  };
+  
+  const getAvailableMembers = (dayIndex: number): Member[] => {
+    return members.filter(m => !isMemberOnLeave(m.id, dayIndex));
+  };
+  
+  const lastMemberAssignment: Record<string, string> = {};
+  const memberTaskCount: Record<string, number> = {};
+  members.forEach(m => memberTaskCount[m.id] = 0);
   
   for (let dayIndex = 0; dayIndex < DAYS_OF_WEEK.length; dayIndex++) {
     const dayTasks: DaySchedule['tasks'] = [];
+    const availableMembers = getAvailableMembers(dayIndex);
     
-    const tasksPerDay = Math.min(taskCount, memberCount);
+    if (availableMembers.length === 0) {
+      schedule[dayIndex].tasks = dayTasks;
+      continue;
+    }
+    
+    const tasksPerDay = Math.min(taskCount, availableMembers.length);
     
     for (let taskIndex = 0; taskIndex < tasksPerDay; taskIndex++) {
-      const memberIndex = (dayIndex + taskIndex) % memberCount;
-      const member = members[memberIndex];
+      const taskTemplate = taskTemplates[taskIndex % taskCount];
       
-      dayTasks.push(
-        createDutyTask(member.id, member.name, tasks[taskIndex % tasks.length])
-      );
+      let bestMember: Member | null = null;
+      let minTaskCount = Infinity;
+      
+      for (const member of availableMembers) {
+        const lastTask = lastMemberAssignment[`${member.id}-${dayIndex - 1}`];
+        
+        if (lastTask === taskTemplate.id && availableMembers.length > 1) {
+          continue;
+        }
+        
+        if (memberTaskCount[member.id] < minTaskCount) {
+          minTaskCount = memberTaskCount[member.id];
+          bestMember = member;
+        } else if (memberTaskCount[member.id] === minTaskCount && bestMember) {
+          const bestMemberLastTask = lastMemberAssignment[`${bestMember.id}-${dayIndex - 1}`];
+          const currentMemberLastTask = lastMemberAssignment[`${member.id}-${dayIndex - 1}`];
+          
+          if (bestMemberLastTask === taskTemplate.id && currentMemberLastTask !== taskTemplate.id) {
+            bestMember = member;
+          }
+        }
+      }
+      
+      if (!bestMember && availableMembers.length > 0) {
+        bestMember = availableMembers.reduce((a, b) => 
+          memberTaskCount[a.id] <= memberTaskCount[b.id] ? a : b
+        );
+      }
+      
+      if (bestMember) {
+        dayTasks.push(
+          createDutyTask(
+            bestMember.id, 
+            bestMember.name, 
+            taskTemplate.name,
+            taskTemplate.id
+          )
+        );
+        
+        lastMemberAssignment[`${bestMember.id}-${dayIndex}`] = taskTemplate.id;
+        memberTaskCount[bestMember.id]++;
+      }
     }
     
     schedule[dayIndex].tasks = dayTasks;
@@ -35,32 +109,24 @@ export const generateSchedule = (
 
 export const rotateSchedule = (
   currentSchedule: DaySchedule[],
-  members: Member[]
+  members: Member[],
+  taskTemplates: TaskTemplate[],
+  leaveRecords: LeaveRecord[] = [],
+  currentWeekStartDate: string = ''
 ): DaySchedule[] => {
   if (members.length === 0) {
     return currentSchedule;
   }
   
-  const newSchedule = currentSchedule.map(day => ({
-    ...day,
-    tasks: day.tasks.map(task => ({ ...task }))
-  }));
-  
-  const memberNames = members.map(m => m.name);
-  const memberIds = members.map(m => m.id);
-  
-  for (let dayIndex = 0; dayIndex < newSchedule.length; dayIndex++) {
-    for (let taskIndex = 0; taskIndex < newSchedule[dayIndex].tasks.length; taskIndex++) {
-      const currentMemberName = newSchedule[dayIndex].tasks[taskIndex].memberName;
-      const currentIndex = memberNames.indexOf(currentMemberName);
-      
-      if (currentIndex !== -1) {
-        const nextIndex = (currentIndex + 1) % members.length;
-        newSchedule[dayIndex].tasks[taskIndex].memberId = memberIds[nextIndex];
-        newSchedule[dayIndex].tasks[taskIndex].memberName = memberNames[nextIndex];
-      }
-    }
-  }
-  
-  return newSchedule;
+  return generateSchedule(members, taskTemplates, leaveRecords, currentWeekStartDate);
+};
+
+export const generateNextWeekSchedule = (
+  _currentSchedule: DaySchedule[],
+  members: Member[],
+  taskTemplates: TaskTemplate[],
+  leaveRecords: LeaveRecord[] = [],
+  nextWeekStartDate: string = ''
+): DaySchedule[] => {
+  return generateSchedule(members, taskTemplates, leaveRecords, nextWeekStartDate);
 };
